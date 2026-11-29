@@ -222,7 +222,7 @@ Two instances of the service share the consumer group `tax-classifier`, so Kafka
    ```sh
    for topic in produtos-classificados produtos-revisao; do
      docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
-       --topic $topic --from-beginning --timeout-ms 8000 --formatter-property print.key=true
+       --topic $topic --from-beginning --timeout-ms 30000 --formatter-property print.key=true
    done | cut -f1 | sort | uniq -c
    ```
    11 results, P001 twice (at 25.90 and 26.50, as in the sample) and every other product once, and 10 saved suggestions. Run by hand: `a` held partitions 0 and 1 and was killed with 8 of the 11 results out; `b` took the three partitions 43 s later and classified the rest, with no product missing, none twice and the AI paid once per product.
