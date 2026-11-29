@@ -197,4 +197,54 @@ java -jar target/tax-classifier.jar --spring.kafka.retry.topic.enabled=true \
 The topics `produtos-retry` and `produtos-dlt` appear. In step 3 the log line does not show up: the first update waits on `produtos-retry` instead, so wait for it there (step 5 with `--topic produtos-retry`) before starting the calculator. Run by hand: the second update, published 34 s after the calculator answered, came out 6.6 s later, and the first came out 30 s after it, 90 s after it entered `produtos-retry`: 26.50 before 25.90. Without `max-delay` the wait stays at its default ceiling of 30 s whatever the `delay`: run by hand, the first update came back after 31 s, before the second could be published, and the order held by chance.
 
 ### What it does not cover
-A product's results keep their order within each output topic, but not across them: an update sent to `produtos-revisao` and the next one classified on `produtos-classificados` carry nothing that orders them (trade-off "Order across output topics"). A death between a result's send and its commit publishes that result again before the next update's (trade-off "At-least-once"). Two instances of the service are task 15.
+A product's results keep their order within each output topic, but not across them: an update sent to `produtos-revisao` and the next one classified on `produtos-classificados` carry nothing that orders them (trade-off "Order across output topics"). A death between a result's send and its commit publishes that result again before the next update's (trade-off "At-least-once"). Two instances of the service are the next section.
+
+## Rebalance with two instances (task 15)
+
+Two instances of the service share the consumer group `tax-classifier`, so Kafka splits the 3 partitions of `produtos` between them. Each commits a product's offset only after its result is sent (D20) and saves the AI's answer in the PostgreSQL both share (D21, D22). When one dies, the other takes its partitions from their committed offsets: a product the dead one had not published is classified by the survivor, one it had published is not read again, and the AI is not paid again for one it had asked.
+
+### Reproduce
+0. Start from an empty broker and database: `docker compose down && docker compose up -d`, with the calculator running.
+1. Start two instances at the same time, each in its own terminal, with a Claude API key and a client id that tells them apart:
+   ```sh
+   java -jar target/tax-classifier.jar --spring.kafka.consumer.client-id=a
+   java -jar target/tax-classifier.jar --spring.kafka.consumer.client-id=b
+   ```
+2. Once both logs show `partitions assigned`, list the group's members:
+   ```sh
+   docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+     --describe --group tax-classifier --members --verbose
+   ```
+   Two members, `a-0` and `b-0`, one holding two partitions and the other one.
+3. Publish the sample, `java -jar target/tax-classifier.jar publish samples/products.csv`, and while it is classified kill the instance holding two partitions without a shutdown: `kill -9 <its pid>` (`pgrep -fl tax-classifier.jar` shows each one's `client-id`).
+4. The survivor gets the dead one's partitions only once the broker drops it from the group, after `session.timeout.ms` (45 s by default): its log shows `partitions assigned: [produtos-0, produtos-1, produtos-2]`.
+5. Once `LAG` is 0 (step 4 of the first section), count the results per product on both output topics, and the saved suggestions (step 3 of "Duplicate message"):
+   ```sh
+   for topic in produtos-classificados produtos-revisao; do
+     docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+       --topic $topic --from-beginning --timeout-ms 8000 --formatter-property print.key=true
+   done | cut -f1 | sort | uniq -c
+   ```
+   11 results, P001 twice (at 25.90 and 26.50, as in the sample) and every other product once, and 10 saved suggestions. Run by hand: `a` held partitions 0 and 1 and was killed with 8 of the 11 results out; `b` took the three partitions 43 s later and classified the rest, with no product missing, none twice and the AI paid once per product.
+
+### Break it
+The test runs a second instance next to the test's own and kills the owner of partition 0 with an `Error` after the AI answered P021 and before it is published, behind P020, already published, and ahead of P022. Turn on the client's auto-commit:
+
+```sh
+./mvnw -Dtest=ClassificationListenerTest#nothingIsLostNorDuplicatedWhenAnInstanceDies \
+  -Dspring.kafka.consumer.enable-auto-commit=true test
+```
+
+It fails with `[P021] expected: 1L but was: 0L`: closing the dead consumer committed its position past P021, so the survivor started after it and the product was lost. Without the flag the test passes.
+
+To see a duplicate, repeat steps 0 to 5 with both instances committing on a timer instead of after each product, and kill the instance within a minute of its `partitions assigned` line:
+
+```sh
+java -jar target/tax-classifier.jar --spring.kafka.consumer.client-id=a \
+  --spring.kafka.listener.ack-mode=time --spring.kafka.listener.ack-time=1m
+```
+
+and `b` alike. Run by hand: `a`'s partitions held 8 of the sample's 11 records, and `a` had published 6 of them when it was killed, with nothing of its partitions committed; `b` read the 8 again: 17 results, the 6 that `a` had published twice. The saved suggestions stayed at 10, so the duplicates did not pay for the AI again (D22). The test cannot show this one: the `Error` skips the commit of pending acknowledgements, but closing the consumer revokes its partitions, and Spring Kafka commits them there (D20); a `kill -9` runs no revoke. The build still catches the switch: `listenerCommitsEachProductOnItsOwn` fails with `expected: RECORD but was: TIME` under `-Dspring.kafka.listener.ack-mode=time`.
+
+### What it does not cover
+A death between a result's send and its commit publishes that result again (trade-off "At-least-once"). An instance that loses the group without dying, paused past `session.timeout.ms` or `max.poll.interval.ms`, may still be classifying a product when the other takes it: both pay for the AI and publish the first answer saved (D21, D22); this was not reproduced. The dead instance's products wait for the session timeout before the survivor takes them (43 s by hand). Two instances started together on an empty database both started, in both runs by hand: the `CREATE TABLE IF NOT EXISTS` of `schema.sql` was not seen to fail when run at once.

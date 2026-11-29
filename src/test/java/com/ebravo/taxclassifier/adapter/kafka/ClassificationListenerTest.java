@@ -3,6 +3,7 @@ package com.ebravo.taxclassifier.adapter.kafka;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.ebravo.taxclassifier.TaxClassifierApplication;
 import com.ebravo.taxclassifier.application.AiAdvisor;
 import com.ebravo.taxclassifier.application.AiFailure;
 import com.ebravo.taxclassifier.application.AiFailure.Kind;
@@ -33,6 +34,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -48,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -105,7 +108,10 @@ class ClassificationListenerTest {
             Map.entry("P014", RICE),
             Map.entry("P015", RICE),
             Map.entry("P017", RICE),
-            Map.entry("P019", RICE));
+            Map.entry("P019", RICE),
+            Map.entry("P020", RICE),
+            Map.entry("P021", RICE),
+            Map.entry("P022", RICE));
     /** REG-011 as release 1.6.1 answered it for P001 under 200035. */
     private static final CalculationError NOT_LINKED = new CalculationError("REG-011",
             "NCM de código 10063021 não vinculada à Classificação Tributária de código 200035 (CBS e IBS)");
@@ -113,6 +119,8 @@ class ClassificationListenerTest {
     private static final List<String> ADVISED = new CopyOnWriteArrayList<>();
     /** Whether the service already died once while calculating P009, after the AI answered and before publishing. */
     private static final AtomicBoolean DIED = new AtomicBoolean();
+    /** Whether one of the two instances already died while calculating P021, after the AI answered and before publishing. */
+    private static final AtomicBoolean INSTANCE_DIED = new AtomicBoolean();
     /** How many times the fake calculator was unavailable to P019 at 1.00, counted apart from its update at 2.00. */
     private static final AtomicInteger FIRST_UPDATE_FAILURES = new AtomicInteger();
     /** The codes the fake calculator was asked to calculate. */
@@ -319,6 +327,45 @@ class ClassificationListenerTest {
     }
 
     @Test
+    void nothingIsLostNorDuplicatedWhenAnInstanceDies() {
+        // Command-line arguments, as the builder's properties are defaults that application.yaml overrides.
+        var second = new SpringApplicationBuilder(TaxClassifierApplication.class, Fakes.class).run(
+                "--spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
+                "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+                "--spring.datasource.username=" + POSTGRES.getUsername(),
+                "--spring.datasource.password=" + POSTGRES.getPassword(),
+                "--classification.confidence-threshold=0.90",
+                "--classification.retry.initial-interval=10ms",
+                "--classification.retry.max-interval=10ms");
+        try {
+            var containers = Stream.concat(registry.getListenerContainers().stream(),
+                    second.getBean(KafkaListenerEndpointRegistry.class).getListenerContainers().stream()).toList();
+            // Both instances hold partitions, so the one that dies hands its own over to the other.
+            await().atMost(Duration.ofSeconds(30))
+                    .until(() -> containers.stream().noneMatch(container -> container.getAssignedPartitions().isEmpty()));
+
+            // One partition: its owner publishes P020, dies on P021 after the AI answered, and leaves P022 behind.
+            kafka.send(KafkaProductPublisher.TOPIC, 0, "P020", new ProductMessage("P020", "Arroz basmati 1kg", "10063021", "20.00"));
+            kafka.send(KafkaProductPublisher.TOPIC, 0, "P021", new ProductMessage("P021", "Arroz selvagem 1kg", "10063021", "21.00"));
+            kafka.send(KafkaProductPublisher.TOPIC, 0, "P022", new ProductMessage("P022", "Arroz moti 1kg", "10063021", "22.00"))
+                    .join();
+
+            assertThat(recordWithKey("produtos-classificados", "P022")).isNotNull();
+            // The dead container stops on its own thread, after its consumer has left the group.
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(containers)
+                    .filteredOn(MessageListenerContainer::isRunning).singleElement()
+                    .satisfies(survivor -> assertThat(survivor.getAssignedPartitions())
+                            .contains(new TopicPartition(KafkaProductPublisher.TOPIC, 0))));
+            assertThat(List.of("P020", "P021", "P022")).allSatisfy(code -> assertThat(resultsWithKey(code)).as(code).isOne());
+            assertThat(CALCULATED).filteredOn("P021"::equals).hasSize(2);
+            assertThat(ADVISED).filteredOn("P021"::equals).hasSize(1);
+        } finally {
+            registry.start();
+            second.close();
+        }
+    }
+
+    @Test
     void offsetMovesPastAPublishedProduct() throws Exception {
         var sent = kafka.send(KafkaProductPublisher.TOPIC, 0, "P010", new ProductMessage("P010", "Arroz arbóreo 1kg", "10063021", "12.40"))
                 .join();
@@ -388,7 +435,37 @@ class ClassificationListenerTest {
         }
     }
 
-    /** An {@link Error} stops the consumer without committing, as the process dying would. */
+    /** Counts the records with the key on both output topics, read from the beginning to their current end. */
+    private static long resultsWithKey(String key) {
+        var config = Map.<String, Object>of(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers());
+        try (var consumer = new KafkaConsumer<>(config, new StringDeserializer(), new StringDeserializer())) {
+            var partitions = Stream.of(ClassificationListener.CLASSIFIED_TOPIC, ClassificationListener.REVIEW_TOPIC)
+                    .flatMap(topic -> consumer.partitionsFor(topic).stream())
+                    .map(info -> new TopicPartition(info.topic(), info.partition()))
+                    .toList();
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            var end = consumer.endOffsets(partitions);
+            var count = 0L;
+            var deadline = Instant.now().plusSeconds(30);
+            while (partitions.stream().anyMatch(partition -> consumer.position(partition) < end.get(partition))) {
+                if (Instant.now().isAfter(deadline)) {
+                    throw new AssertionError("output topics not read to their end in 30 s");
+                }
+                for (var record : consumer.poll(Duration.ofMillis(500))) {
+                    if (key.equals(record.key())) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+    }
+
+    /**
+     * An {@link Error} stops the consumer without committing the record in flight, as the process dying would; unlike a death, closing
+     * the consumer still revokes its partitions, and Spring Kafka commits the records already acknowledged there.
+     */
     static final class ServiceDied extends Error {}
 
     @TestConfiguration
@@ -418,7 +495,7 @@ class ClassificationListenerTest {
         }
 
         /**
-         * Dies the first time it calculates P009; is unavailable the first 2 times it calculates P012 or P019 at 1.00 and every time
+         * Dies the first time it calculates P009 or P021; is unavailable the first 2 times it calculates P012 or P019 at 1.00 and every time
          * for P013; REG-011 for 200035; otherwise the amounts of the recorded calculation of P001 in 2026, on each product's price as
          * the base, simulated for P005 only, so the flag is proven to reach the topic both ways.
          */
@@ -427,7 +504,8 @@ class ClassificationListenerTest {
         TaxCalculator fakeCalculator() {
             return (product, suggestion, taxableEvent) -> {
                 CALCULATED.add(product.code());
-                if (product.code().equals("P009") && DIED.compareAndSet(false, true)) {
+                if (product.code().equals("P009") && DIED.compareAndSet(false, true)
+                        || product.code().equals("P021") && INSTANCE_DIED.compareAndSet(false, true)) {
                     throw new ServiceDied();
                 }
                 var attempts = CALCULATED.stream().filter(product.code()::equals).count();
