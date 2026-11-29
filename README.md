@@ -21,6 +21,8 @@ flowchart LR
   service -->|outside the list, low confidence, rejected by the calculator, failed| review[(produtos-revisao)]
 ```
 
+The components, the publish and classification flows, where each product ends and how failures are retried are drawn in [flows](docs/flows.md).
+
 Each product is keyed by its code, so its updates stay in order. The service commits each offset after publishing the result, asks the AI once per product (a repeated product reuses its saved suggestion), retries an unavailable calculator or AI in place and sends what it gives up on to review. The decisions are in [design](docs/design.md), their costs in [trade-offs](docs/trade-offs.md) and how to break each failure scenario by hand in [failure scenarios](docs/failure-scenarios.md).
 
 ## Status

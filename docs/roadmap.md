@@ -49,6 +49,7 @@ Approved by the maintainer on 2026-11-20; task 03 split into 03a and 03b on 2026
 | 15 | Rebalance | 2 instances, one killed mid-processing: nothing lost, nothing duplicated (scenario 6) | 11b |
 | 16 | End to end | `docker compose up` + calculator + 1 command process the sample CSV; README with diagram, tax-liability notice and the pinned calculator version; checks that the 5 required ADRs exist | 15, 03b |
 | 17 | Release | Repository description and topics set; the repository is public since task 00 | 16; every failure scenario reproduced and broken by hand |
+| 18 | Flow diagrams | `docs/flows.md` draws in Mermaid the components, publishing a catalog, classifying a product, where each product ends and the retry of failures; linked from the README | 17 |
 
 Tasks 10 to 15 each close with their section in `docs/failure-scenarios.md`.
 
