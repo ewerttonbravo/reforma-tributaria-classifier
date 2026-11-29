@@ -337,9 +337,9 @@ class ClassificationListenerTest {
                 "--classification.confidence-threshold=0.90",
                 "--classification.retry.initial-interval=10ms",
                 "--classification.retry.max-interval=10ms");
-        var containers = Stream.concat(registry.getListenerContainers().stream(),
-                second.getBean(KafkaListenerEndpointRegistry.class).getListenerContainers().stream()).toList();
         try {
+            var containers = Stream.concat(registry.getListenerContainers().stream(),
+                    second.getBean(KafkaListenerEndpointRegistry.class).getListenerContainers().stream()).toList();
             // Both instances hold partitions, so the one that dies hands its own over to the other.
             await().atMost(Duration.ofSeconds(30))
                     .until(() -> containers.stream().noneMatch(container -> container.getAssignedPartitions().isEmpty()));
@@ -351,9 +351,11 @@ class ClassificationListenerTest {
                     .join();
 
             assertThat(recordWithKey("produtos-classificados", "P022")).isNotNull();
-            assertThat(containers).filteredOn(MessageListenerContainer::isRunning).singleElement()
+            // The dead container stops on its own thread, after its consumer has left the group.
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(containers)
+                    .filteredOn(MessageListenerContainer::isRunning).singleElement()
                     .satisfies(survivor -> assertThat(survivor.getAssignedPartitions())
-                            .contains(new TopicPartition(KafkaProductPublisher.TOPIC, 0)));
+                            .contains(new TopicPartition(KafkaProductPublisher.TOPIC, 0))));
             assertThat(List.of("P020", "P021", "P022")).allSatisfy(code -> assertThat(resultsWithKey(code)).as(code).isOne());
             assertThat(CALCULATED).filteredOn("P021"::equals).hasSize(2);
             assertThat(ADVISED).filteredOn("P021"::equals).hasSize(1);
@@ -445,7 +447,11 @@ class ClassificationListenerTest {
             consumer.seekToBeginning(partitions);
             var end = consumer.endOffsets(partitions);
             var count = 0L;
+            var deadline = Instant.now().plusSeconds(30);
             while (partitions.stream().anyMatch(partition -> consumer.position(partition) < end.get(partition))) {
+                if (Instant.now().isAfter(deadline)) {
+                    throw new AssertionError("output topics not read to their end in 30 s");
+                }
                 for (var record : consumer.poll(Duration.ofMillis(500))) {
                     if (key.equals(record.key())) {
                         count++;
@@ -456,7 +462,10 @@ class ClassificationListenerTest {
         }
     }
 
-    /** An {@link Error} stops the consumer without committing, as the process dying would. */
+    /**
+     * An {@link Error} stops the consumer without committing the record in flight, as the process dying would; unlike a death, closing
+     * the consumer still revokes its partitions, and Spring Kafka commits the records already acknowledged there.
+     */
     static final class ServiceDied extends Error {}
 
     @TestConfiguration
