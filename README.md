@@ -2,11 +2,30 @@
 
 [![CI](https://github.com/ewerttonbravo/reforma-tributaria-classifier/actions/workflows/ci.yml/badge.svg)](https://github.com/ewerttonbravo/reforma-tributaria-classifier/actions/workflows/ci.yml)
 
-Suggests the CST and `cClassTrib` of each product in a catalog for Brazil's consumption tax reform (CBS, IBS) and checks them against the official tax calculator of the Receita Federal. A suggestion is never a final classification: an accountant confirms it.
+Suggests the CST and `cClassTrib` of each product in a catalog for Brazil's consumption tax reform (CBS, IBS) and checks them against the official tax calculator of the Receita Federal. A suggestion is never a final classification: an accountant confirms it. Built and tested against the official calculator at tag `1.6.1` (commit `150cccb`).
+
+## Tax liability
+
+A wrong CST or `cClassTrib` means a wrong tax, owed by the company that uses it. Every result here is a suggestion, with the AI's justification and confidence and the official legal basis, for an accountant to confirm; what the service cannot settle goes to review with its reason. The amounts from 2027 are a simulation on the rates of the configuration. This is a personal reference project on fictitious products, not tax advice. See [design D28](docs/design.md#decisions).
+
+## How it works
+
+```mermaid
+flowchart LR
+  csv[products CSV] -->|publish command| produtos[(produtos)]
+  produtos --> service[classification service]
+  service <-->|official list, calculation, legal basis| calculator[official calculator 1.6.1]
+  service <-->|chooses from the official list| ai[Claude claude-haiku-5-5]
+  service <-->|saved suggestions| db[(PostgreSQL)]
+  service -->|calculated| classified[(produtos-classificados)]
+  service -->|outside the list, low confidence, rejected by the calculator, failed| review[(produtos-revisao)]
+```
+
+Each product is keyed by its code, so its updates stay in order. The service commits each offset after publishing the result, asks the AI once per product (a repeated product reuses its saved suggestion), retries an unavailable calculator or AI in place and sends what it gives up on to review. The decisions are in [design](docs/design.md), their costs in [trade-offs](docs/trade-offs.md) and how to break each failure scenario by hand in [failure scenarios](docs/failure-scenarios.md).
 
 ## Status
 
-Skeleton, the official calculator and publishing a products CSV to Kafka: the build, the layer rules, the quality gates, the pinned calculator with its recorded responses, the CSV rules, the `produtos` topic, the publish command, and the classification service: the AI chooses from the official CST and `cClassTrib` list of the calculator, the calculator calculates CBS and IBS under that choice, and each product goes to `produtos-classificados` or to `produtos-revisao` by the calculator's answer. See the [roadmap](docs/roadmap.md).
+Every scenario of the scope is covered: duplicate message, calculator down and back, permanent failure, `cClassTrib` not linked to the NCM, ordering per product and rebalance with two instances. See the [roadmap](docs/roadmap.md).
 
 ## Build and test
 
@@ -26,6 +45,17 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 ```
 
 `verify` fails below 100% line, branch and mutation coverage in `domain` and `application` ([design](docs/design.md#decisions)).
+
+## Run end to end
+
+With [the official calculator running](#run-the-official-calculator) and a Claude API key, start from an empty broker and database and classify the sample catalog of fictitious products:
+
+```sh
+docker compose down && docker compose up -d
+ANTHROPIC_API_KEY=... scripts/run-sample.sh    # about 10 paid calls to claude-haiku-5-5
+```
+
+The script stops with exit code 1, before publishing, if the key is missing, Kafka or PostgreSQL is not running, or calculator `1.6.1` does not answer at `CALCULATOR_BASE_URL` (`http://localhost:8080/api/calculadora` by default). Otherwise it builds the jar, publishes `samples/products.csv`, runs the classification service until every product is committed (log in `target/run-sample.log`, 5 min at most), stops it and prints both output topics with their keys: 11 results, one per line of the sample, P001 twice. Run again without `down`, the topics keep the earlier results and each product reuses its saved suggestion. The sections below run each step on its own.
 
 ## Publish products
 
@@ -112,6 +142,6 @@ See the results:
 ```sh
 for topic in produtos-classificados produtos-revisao; do
   docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
-    --topic $topic --from-beginning --timeout-ms 5000 --formatter-property print.key=true
+    --topic $topic --from-beginning --timeout-ms 30000 --formatter-property print.key=true
 done
 ```
