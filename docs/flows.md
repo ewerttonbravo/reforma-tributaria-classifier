@@ -62,12 +62,12 @@ flowchart LR
   classifyProduct --> taxCalculator
   classifyProduct --> officialLegalBasis
 
-  kafkaPublisher -. implements .-> productPublisher
-  calculatorAdapters -. implements .-> officialCandidates
-  calculatorAdapters -. implements .-> taxCalculator
-  calculatorAdapters -. implements .-> officialLegalBasis
-  claudeAdvisor -. implements .-> aiAdvisor
-  jdbcStore -. implements .-> suggestionStore
+  productPublisher -. implemented by .- kafkaPublisher
+  officialCandidates -. implemented by .- calculatorAdapters
+  taxCalculator -. implemented by .- calculatorAdapters
+  officialLegalBasis -. implemented by .- calculatorAdapters
+  aiAdvisor -. implemented by .- claudeAdvisor
+  suggestionStore -. implemented by .- jdbcStore
 
   kafkaPublisher --> produtos
   calculatorAdapters --> calculator
@@ -75,7 +75,7 @@ flowchart LR
   jdbcStore --> postgres
 ```
 
-Solid arrows are calls, dotted ones implement a port (hexagons). The publish command and the classification service are the same jar: `publish <file>` runs the command (D8), no argument runs the service (D15).
+Solid arrows are calls; a dotted line joins a port (hexagon) to the adapter that implements it, which depends on the port. The publish command and the classification service are the same jar: `publish <file>` runs the command (D8), no argument runs the service (D15).
 
 ## Publish a catalog
 
