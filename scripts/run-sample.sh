@@ -16,8 +16,18 @@ running=$(docker compose ps --status running --services)
 for service in kafka postgres; do
   grep -qx "$service" <<<"$running" || fail "$service is not running: docker compose up -d"
 done
-curl -sf "$CALCULATOR/dados-abertos/versao" | grep -q '"versaoApp":"1.6.1"' \
-  || fail "calculator 1.6.1 is not answering at $CALCULATOR"
+# A container runs before its broker or database accepts connections, as right after `up -d`.
+ready() {
+  kafka kafka-broker-api-versions.sh >/dev/null 2>&1 &&
+    docker compose exec -T postgres pg_isready -q -h localhost
+}
+deadline=$((SECONDS + 60))
+until ready; do
+  ((SECONDS < deadline)) || fail "Kafka or PostgreSQL is not ready after 60s"
+  sleep 2
+done
+version=$(curl -sf --connect-timeout 2 --max-time 10 "$CALCULATOR/dados-abertos/versao") || true
+[[ $version == *'"versaoApp":"1.6.1"'* ]] || fail "calculator 1.6.1 is not answering at $CALCULATOR"
 
 ./mvnw -q -DskipTests package
 java -jar target/tax-classifier.jar publish samples/products.csv
@@ -28,15 +38,15 @@ service=$!
 trap 'kill "$service" 2>/dev/null; wait "$service" 2>/dev/null || true' EXIT
 echo "classifying; service log in $LOG"
 
-# Done when the group has committed every record of the 3 partitions of produtos.
+# Done when the group has committed every record of every partition of produtos.
 deadline=$((SECONDS + TIMEOUT_S))
 until kafka kafka-consumer-groups.sh --describe --group tax-classifier 2>/dev/null \
-    | awk '$2 == "produtos" && $6 == "0" { n++ } END { exit n == 3 ? 0 : 1 }'; do
+    | awk '$2 == "produtos" { n++; if ($6 != "0") lag = 1 } END { exit n > 0 && !lag ? 0 : 1 }'; do
   kill -0 "$service" 2>/dev/null || fail "the service stopped; see $LOG"
   ((SECONDS < deadline)) || fail "not classified within ${TIMEOUT_S}s; see $LOG"
   sleep 2
 done
-kill "$service"
+kill "$service" 2>/dev/null || true
 wait "$service" || true
 trap - EXIT
 
@@ -46,5 +56,5 @@ for topic in produtos-classificados produtos-revisao; do
   count=$(kafka kafka-get-offsets.sh --topic "$topic" | awk -F: '{ n += $3 } END { print n + 0 }')
   echo "== $topic: $count"
   ((count == 0)) || kafka kafka-console-consumer.sh --topic "$topic" --from-beginning \
-    --max-messages "$count" --timeout-ms 60000 --formatter-property print.key=true 2>/dev/null
+    --max-messages "$count" --timeout-ms 60000 --formatter-property print.key=true
 done
