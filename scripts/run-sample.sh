@@ -9,7 +9,11 @@ LOG=target/run-sample.log
 TIMEOUT_S=300
 
 fail() { echo "run-sample: $*" >&2; exit 1; }
-kafka() { docker compose exec -T kafka /opt/kafka/bin/"$@" --bootstrap-server localhost:9092; }
+kafka() {
+  local tool=$1
+  shift
+  docker compose exec -T kafka /opt/kafka/bin/"$tool" "$@" --bootstrap-server localhost:9092
+}
 
 [[ -n "${ANTHROPIC_API_KEY:-}" ]] || fail "ANTHROPIC_API_KEY is not set"
 running=$(docker compose ps --status running --services)
