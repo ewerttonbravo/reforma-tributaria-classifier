@@ -1,6 +1,6 @@
 # Roadmap
 
-Approved by the maintainer on 2026-11-20; task 03 split into 03a and 03b on 2026-11-21 to stay under the size gate; task 06 split into 06a, 06b and 06c on 2026-11-23, for size and because the legal basis comes from the calculator, not the AI; task 07 split into 07a, 07b and 07c on 2026-11-24 to stay under the size gate. Task 08 split into 08a and 08b on 2026-11-25 to stay under the size gate, since the calculator requires nominal rates from 2027 on. Task 11 split into 11a and 11b on 2026-11-27 to stay under the size gate. Task 12 split into 12a and 12b on 2026-11-27 to stay under the size gate; the same day, the retry was chosen blocking, to keep the order of scenario 5, and a `FALHA_TECNICA` was left out of it, since release `1.6.1` answers it for data missing from its own database. Task 13 took over the malformed record on `produtos` on 2026-11-24, at the elucidation of task 07b. The unit of work is the task: one observable behavior, one small PR.
+Approved by the maintainer on 2026-11-20; task 03 split into 03a and 03b on 2026-11-21 to stay under the size gate; task 06 split into 06a, 06b and 06c on 2026-11-23, for size and because the legal basis comes from the calculator, not the AI; task 07 split into 07a, 07b and 07c on 2026-11-24 to stay under the size gate. Task 08 split into 08a and 08b on 2026-11-25 to stay under the size gate, since the calculator requires nominal rates from 2027 on. Task 11 split into 11a and 11b on 2026-11-27 to stay under the size gate. Task 12 split into 12a and 12b on 2026-11-27 to stay under the size gate; the same day, the retry was chosen blocking, to keep the order of scenario 5, and a `FALHA_TECNICA` was left out of it, since release `1.6.1` answers it for data missing from its own database. Task 13 took over the malformed record on `produtos` on 2026-11-24, at the elucidation of task 07b. Task 19 was added and split into 19a and 19b on 2026-11-30 to stay under the size gate. The unit of work is the task: one observable behavior, one small PR.
 
 ## Frame of every task
 **Elucidate**, before any code:
@@ -50,6 +50,8 @@ Approved by the maintainer on 2026-11-20; task 03 split into 03a and 03b on 2026
 | 16 | End to end | `docker compose up` + calculator + 1 command process the sample CSV; README with diagram, tax-liability notice and the pinned calculator version; checks that the 5 required ADRs exist | 15, 03b |
 | 17 | Release | Repository description and topics set; the repository is public since task 00 | 16; every failure scenario reproduced and broken by hand |
 | 18 | Flow diagrams | `docs/flows.md` draws in Mermaid the components, publishing a catalog, classifying a product, where each product ends and the retry of failures; linked from the README | 17 |
+| 19a | Options per NCM | `scripts/measure-ncm-options.py` counts, through the official calculator, how many `cClassTrib` each NCM in force accepts; the result backs the AI in design D29 | 01 |
+| 19b | README for its readers | The README opens with the problem, why the AI and the engineering, for an accountant who would use it and for a technical reviewer; the run sections move unchanged to `docs/running.md` | 19a |
 
 Tasks 10 to 15 each close with their section in `docs/failure-scenarios.md`.
 
