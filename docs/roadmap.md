@@ -24,7 +24,7 @@ Approved by the maintainer on 2026-11-20; task 03 split into 03a and 03b on 2026
 | # | Task | Observable outcome | Depends on |
 |---|---|---|---|
 | 00 | Skeleton | Spring Boot on Java 25 with the Maven Wrapper; ArchUnit enforces `domain` / `application` / `adapter`; the JaCoCo and PIT gates are proven to fail on untested code; CI on GitHub Actions | GitHub repository |
-| 01 | Official calculator | The calculator runs on `:8080` at a pinned commit, with the steps in the README; real responses from the 3 endpoints saved as fixtures; settles whether the calculator lists `cClassTrib` per NCM (it does not, design D5) | 00; JDK 25 for the calculator |
+| 01 | Official calculator | The calculator runs on `:8080` at a pinned commit, with the steps in `docs/running.md`; real responses from the 3 endpoints saved as fixtures; settles whether the calculator lists `cClassTrib` per NCM (it does not, design D5) | 00; JDK 25 for the calculator |
 | 02 | Read products CSV | Domain: CSV line → `Product` (code, description, NCM, `BigDecimal` price); an invalid line is reported with its line number, never dropped silently | 00 |
 | 03a | Kafka product publisher | Use case publishes the valid products of the CSV through a port; the Kafka adapter sends them to `produtos` (3 partitions) with key = product code, a JSON value with the price as a string, `acks=all` and idempotence; Testcontainers proves the same key lands on the same partition, in order | 02 |
 | 03b | Publish command | `compose.yaml` with Kafka in KRaft mode; 1 command reads the CSV file (UTF-8, BOM removed), publishes the valid lines, prints each rejected line with its number and reason to stderr and exits with 1 if any line was rejected; sample CSV | 03a |

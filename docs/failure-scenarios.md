@@ -2,7 +2,7 @@
 
 How to reproduce each failure scenario by hand, and how to break the protection that handles it. This document grows with tasks 10 to 15 of the [roadmap](roadmap.md).
 
-Every section assumes Kafka and PostgreSQL running (`docker compose up -d`), the official calculator on `:8080` and the service built (`./mvnw -DskipTests package`), as in the [README](../README.md).
+Every section assumes Kafka and PostgreSQL running (`docker compose up -d`), the official calculator on `:8080` and the service built (`./mvnw -DskipTests package`), as in [running](running.md).
 
 ## Crash before publishing (task 10)
 
@@ -22,7 +22,7 @@ The service commits a product's offset only after its result is sent (D20). A pr
    done
    ```
    The sum of `CURRENT-OFFSET` over the partitions of `produtos` is the number of products committed; the offsets of the two output topics add up to the results published. Committed is never above published: no product was committed without its result. A product whose classification failed counts as published too, since it goes to review before its offset is committed (D25); the only exception is a product logged as `Gave up sending to review`, committed with no result (trade-off "Review send failure"). `LAG` above 0 shows products still to classify, read or not.
-5. Start the service again. The broker keeps the dead consumer in the group until its session times out (`session.timeout.ms`), so the new one may sit idle before it gets the partitions. Compare only once it is done or stopped: the commands of step 4 run seconds apart, so while the service consumes they read different moments. Once it is done, `LAG` is 0 on every partition and every product of the sample is on `produtos-classificados` or `produtos-revisao` (see the README).
+5. Start the service again. The broker keeps the dead consumer in the group until its session times out (`session.timeout.ms`), so the new one may sit idle before it gets the partitions. Compare only once it is done or stopped: the commands of step 4 run seconds apart, so while the service consumes they read different moments. Once it is done, `LAG` is 0 on every partition and every product of the sample is on `produtos-classificados` or `produtos-revisao` (see [running](running.md#classify-products)).
 
 ### Break it
 Turn on the client's auto-commit and run the crash test, which throws an `Error` before publishing, as a fatal error such as `OutOfMemoryError` would:
@@ -80,7 +80,7 @@ The calculator is stopped once the official lists are read, so the products reac
    java -jar target/tax-classifier.jar publish /tmp/one.csv
    ```
 3. Stop the calculator (Ctrl-C in its terminal) and publish the sample: `java -jar target/tax-classifier.jar publish samples/products.csv`. Each product is sent to the AI, its suggestion saved, and its calculation fails and is retried; the log shows `Record in retry and not yet recovered` at each attempt.
-4. Within 20 s, start the calculator again (see the README); it took 19 to 26 s to start. Once it answers, the waiting products are classified.
+4. Within 20 s, start the calculator again (see [running](running.md#run-the-official-calculator)); it took 19 to 26 s to start. Once it answers, the waiting products are classified.
 5. Once `LAG` is 0 (step 4 of the first section), every product of the sample is on `produtos-classificados` or `produtos-revisao`, and the count of saved suggestions (step 3 of the previous section) is 11, P100 and the sample's 10: the retries did not pay for the AI again. Run by hand: the calculator answered 26 s after it was started, and the 12 results, 9 classified and 3 for review, were all out 56 s after that, the remaining products still waiting on the AI.
 
 ### Break it
@@ -163,7 +163,7 @@ The first update finds the calculator stopped; the second is published once the 
    ```sh
    docker compose exec postgres psql -U tax_classifier -c "select count(*) from ai_suggestions where product_code = 'P300'"
    ```
-4. Start the calculator again (see the README). Once it answers, check that P300 has no result yet on `produtos-classificados` (step 5) and publish the second update:
+4. Start the calculator again (see [running](running.md#run-the-official-calculator)). Once it answers, check that P300 has no result yet on `produtos-classificados` (step 5) and publish the second update:
    ```sh
    printf 'code;description;ncm;price\nP300;Arroz tipo 1 5kg;10063021;26.50\n' > /tmp/second.csv
    java -jar target/tax-classifier.jar publish /tmp/second.csv
